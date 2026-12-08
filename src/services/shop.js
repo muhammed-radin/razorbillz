@@ -154,6 +154,7 @@ export const productsApi = {
 };
 
 export const usersApi = {
+  emailExists: (email) => post("/api/users/exists", { email }),
   profile: () => get("/api/users/profile"),
   list: (params) => get("/api/users", { params }),
   get: (id) => get(`/api/users/${id}`),

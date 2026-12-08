@@ -259,6 +259,7 @@
     "signingUp": "Signing up...",
     "signupSuccess": "Sign-up Successful",
     "signupFailed": "Sign-up failed: {{error}}",
+    "userAlreadyExists": "An account with this email already exists. Please log in instead.",
     "validationName": "Name must be at least 2 characters long",
     "validationEmail": "Please enter a valid email address",
     "validationPassword": "Password must be at least 8 characters long",

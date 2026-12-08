@@ -19,7 +19,7 @@ import {
   decryptAddressBook,
   searchTokens,
 } from "../utils/crypto/index.js";
-import { buildMirrorUserFields } from "../utils/crypto/emailVault.js";
+import { buildMirrorUserFields, emailEqToken } from "../utils/crypto/emailVault.js";
 import { isAPIError } from "better-auth/api";
 
 const router = express.Router();
@@ -141,6 +141,50 @@ router.get("/profile", requireAuth, passUserAuth, async (req, res) => {
   } catch (err) {
     console.error("Error fetching user profile:", err);
     res.status(500).json({ error: "Failed to fetch user profile" });
+  }
+});
+
+/* Public sign-up pre-flight.
+ *
+ * Better Auth intentionally answers a duplicate e-mail sign-up with the
+ * same 200 + synthetic user as a brand-new sign-up (anti-enumeration)
+ * whenever `requireEmailVerification` is enabled. Without this check the
+ * signup page cannot tell the two apart and wrongly shows "Sign-up
+ * Successful" + the verification modal for an existing account. */
+router.post("/exists", async (req, res) => {
+  try {
+    const email =
+      typeof req.body?.email === "string" ? req.body.email.trim() : "";
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({
+        success: false,
+        error: "A valid email address is required.",
+      });
+    }
+
+    /* Emails are vaulted in newer rows: compare the deterministic
+     * blind-index token against both Better Auth's authoritative row and
+     * the app mirror. Legacy rows may still hold a plaintext email, so
+     * also match an anchored, case-insensitive literal. */
+    const normalized = email.toLowerCase();
+    const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const token = emailEqToken("email", normalized);
+    const query = {
+      $or: [{ email_idx: token }, { email: new RegExp(`^${escaped}$`, "i") }],
+    };
+    const projection = { projection: { _id: 1 } };
+    const [authUser, mirrorUser] = await Promise.all([
+      db.db.collection("users_validation").findOne(query, projection),
+      db.db.collection("users").findOne(query, projection),
+    ]);
+
+    return res.json({ success: true, exists: Boolean(authUser || mirrorUser) });
+  } catch (err) {
+    console.error("Error checking email existence:", err);
+    return res.status(500).json({
+      success: false,
+      error: "Could not verify email availability.",
+    });
   }
 });
 

@@ -25,6 +25,7 @@ import GoogleLogo from "@/components/auth/google-logo";
 import AuthLayout from "@/components/auth/auth-layout";
 import PasswordStrength from "@/components/auth/password-strength";
 import { api } from "@/utils/api";
+import { usersApi } from "@/services/shop";
 import { alert } from "@/components/dialog-alert-provider";
 
 const SignUpPage = () => {
@@ -97,53 +98,77 @@ const SignUpPage = () => {
 
   const watchedPassword = form.watch("password");
 
-  const openVerificationModal = (email) => {
-    email = decrypt(email || form.getValues("email"));
-    alert.info({
-      title: t("auth.verifyEmailTitle", {
-        defaultValue: "Verify Your Email",
-      }),
-      description: t("auth.verifyEmailDescription", {
-        // No mail sent yet on sign up automatically; so the user must click the button to send it.
-        // This is a security measure to prevent abuse and spam.
-        defaultValue:
-          "A verification email needs to be sent to your email address. Please click the button below to send it. Check your inbox and follow the instructions to verify your account. If you don't see the email, check your spam folder.",
-      }),
-      buttonText: t("auth.resendEmail", {
-        defaultValue: "Send Mail",
-      }),
-      secondaryButtonText: t("auth.cancel", {
-        defaultValue: "Reject",
-      }),
-      onClose: (confirmed) => {
-        if (confirmed) {
-          resendVerification(email);
-        } else {
-          toast.warning(
-            t("auth.verificationEmailNotSentWarning", {
-              defaultValue:
-                "You won't be able to log in until you verify your email.",
-            }),
-          );
-          toast.info(
-            t("auth.verificationEmailNotSent", {
-              defaultValue:
-                "Verification email not sent. You can request at Login page.",
-            }),
-          );
-        }
-      },
-    });
-  };
+  const openVerificationModal = useCallback(
+    (email) => {
+      email = decrypt(email || form.getValues("email"));
+      alert.info({
+        title: t("auth.verifyEmailTitle", {
+          defaultValue: "Verify Your Email",
+        }),
+        description: t("auth.verifyEmailDescription", {
+          // No mail sent yet on sign up automatically; so the user must click the button to send it.
+          // This is a security measure to prevent abuse and spam.
+          defaultValue:
+            "A verification email needs to be sent to your email address. Please click the button below to send it. Check your inbox and follow the instructions to verify your account. If you don't see the email, check your spam folder.",
+        }),
+        buttonText: t("auth.resendEmail", {
+          defaultValue: "Send Mail",
+        }),
+        secondaryButtonText: t("auth.cancel", {
+          defaultValue: "Reject",
+        }),
+        onClose: (confirmed) => {
+          if (confirmed) {
+            resendVerification(email);
+          } else {
+            toast.warning(
+              t("auth.verificationEmailNotSentWarning", {
+                defaultValue:
+                  "You won't be able to log in until you verify your email.",
+              }),
+            );
+            toast.info(
+              t("auth.verificationEmailNotSent", {
+                defaultValue:
+                  "Verification email not sent. You can request at Login page.",
+              }),
+            );
+          }
+        },
+      });
+    },
+    [t, form],
+  );
 
   // ── Submit handler ──
   const submitForm = useCallback(
-    (data) => {
+    async (data) => {
       if (!agreeTerms) {
         toast.error(
           "Please agree to the Terms of Service to create an account.",
         );
         return;
+      }
+
+      /* Better Auth deliberately responds to a duplicate e-mail sign-up
+       * with a generic synthetic user, so ask our API first and show the
+       * real reason instead of a bogus "Sign-up Successful". */
+      try {
+        const availability = await usersApi.emailExists(data.email);
+        if (availability?.exists) {
+          setIsSubmitting(false);
+          setFormShake(true);
+          setTimeout(() => setFormShake(false), 600);
+          toast.error(
+            t("auth.userAlreadyExists", {
+              defaultValue:
+                "An account with this email already exists. Please log in instead.",
+            }),
+          );
+          return;
+        }
+      } catch {
+        // Availability is best-effort; never block sign-up on it.
       }
 
       toast.promise(
@@ -226,7 +251,7 @@ const SignUpPage = () => {
         },
       );
     },
-    [t, navigate, agreeTerms],
+    [t, navigate, agreeTerms, openVerificationModal],
   );
 
   const onSubmit = useCallback(

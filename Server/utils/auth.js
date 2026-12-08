@@ -1,5 +1,5 @@
 // server/auth.js
-import { APIError, betterAuth } from "better-auth";
+import { betterAuth } from "better-auth";
 import { mongodbAdapter } from "better-auth/adapters/mongodb";
 import { admin, anonymous } from "better-auth/plugins";
 import { UserModel } from "../models/schema/user.js";
@@ -384,14 +384,10 @@ export default function createAuth(db) {
             actionLabel: "Go to " + storeConfig.brand.name.en,
           },
         });
-        throw new APIError(
-          "BAD_REQUEST",
-          "User already exists. Please log-in instead.",
-          {
-            status: 400,
-          },
-          400,
-        );
+        /* Better Auth intentionally returns a generic 200 response for a
+         * duplicate sign-up (anti-enumeration), so throwing here only
+         * logs a background error. The client performs an explicit
+         * /users/exists pre-flight to show "please log in instead". */
       },
 
       minPasswordLength: 8,
