@@ -346,6 +346,16 @@ export default function CheckoutPage() {
             setPaying(false);
           }
         },
+        onPaymentFailed: (gatewayError) => {
+          /* The Razorpay modal stays open and the same gateway order is
+           * still payable, so do NOT report the attempt as failed here.
+           * Reporting is done by onDismiss if the customer closes it. */
+          setError(
+            gatewayError?.description ??
+              gatewayError?.reason ??
+              "That payment attempt failed. You can retry another method in the same window.",
+          );
+        },
         onDismiss: async (gatewayError) => {
           // Report only; no order exists and the cart is untouched.
           try {

@@ -113,3 +113,29 @@ describe("createRazorpayOrder fail-closed", async () => {
     });
   });
 });
+
+/* A client "cancel"/failure report is not authoritative while the Razorpay
+ * modal can still capture the same gateway order. A verified capture must
+ * re-claim such an attempt; a refunded capture must never be re-claimed. */
+describe("payment attempt claim policy", async () => {
+  const {
+    AttemptStatus,
+    CLAIMABLE_ATTEMPT_STATUSES,
+    claimableAttemptFilter,
+  } = await import("../models/schema/paymentAttempt.js");
+
+  it("re-claims a client-reported failed attempt", () => {
+    assert.ok(CLAIMABLE_ATTEMPT_STATUSES.includes(AttemptStatus.CREATED));
+    assert.ok(CLAIMABLE_ATTEMPT_STATUSES.includes(AttemptStatus.FAILED));
+    assert.ok(!CLAIMABLE_ATTEMPT_STATUSES.includes(AttemptStatus.CONSUMED));
+    assert.ok(!CLAIMABLE_ATTEMPT_STATUSES.includes(AttemptStatus.EXPIRED));
+  });
+
+  it("never re-claims an attempt whose capture was refunded", () => {
+    const filter = claimableAttemptFilter("ATT-1");
+    assert.deepEqual(filter.status, {
+      $in: [AttemptStatus.CREATED, AttemptStatus.FAILED],
+    });
+    assert.equal(filter.refundInitiated.$ne, true);
+  });
+});

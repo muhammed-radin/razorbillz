@@ -32,10 +32,14 @@ export function openRazorpayCheckout({
   prefill = {},
   onSuccess,
   onDismiss,
+  onPaymentFailed,
 }) {
   if (!window.Razorpay) {
     throw new Error("Razorpay Checkout.js not loaded");
   }
+  // A successful payment also closes the modal; never report a cancel
+  // after the handler has already fired.
+  let completed = false;
   const rzp = new window.Razorpay({
     key: keyId,
     order_id: razorpayOrderId,
@@ -46,12 +50,24 @@ export function openRazorpayCheckout({
     image: storeConfig.assets.ogImage,
     prefill,
     theme: { color: storeConfig.assets.themeColor },
-    handler: (resp) => onSuccess?.(resp),
+    handler: (resp) => {
+      completed = true;
+      onSuccess?.(resp);
+    },
     modal: {
-      ondismiss: () => onDismiss?.(),
+      ondismiss: () => {
+        if (!completed) onDismiss?.();
+      },
     },
   });
-  rzp.on("payment.failed", (resp) => onDismiss?.(resp?.error));
+  rzp.on("payment.failed", (resp) => {
+    /* Razorpay keeps the modal open after a failed attempt so the
+     * customer can retry the SAME gateway order. Marking the attempt as
+     * failed here used to strand the eventual successful capture in
+     * CONFLICT; treat this as an in-modal error only. */
+    if (onPaymentFailed) onPaymentFailed(resp?.error);
+    else onDismiss?.(resp?.error);
+  });
   rzp.open();
   return rzp;
 }

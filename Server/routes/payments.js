@@ -15,6 +15,8 @@ import {
 import {
   PaymentAttemptModel,
   AttemptStatus,
+  CLAIMABLE_ATTEMPT_STATUSES,
+  claimableAttemptFilter,
 } from "../models/schema/paymentAttempt.js";
 import {
   createRazorpayOrder,
@@ -226,10 +228,14 @@ router.post(
 );
 
 /* Atomically claim an attempt for confirmation — exactly one
- * concurrent verify/webhook wins; losers read the winner's order. */
+ * concurrent verify/webhook wins; losers read the winner's order.
+ * CREATED is the normal path; FAILED is re-claimable because a client
+ * "cancel"/"failed" report is not authoritative while the Razorpay modal
+ * can still capture that same gateway order (in-modal retry). Refunded
+ * attempts stay unclaimable to avoid placing an order for returned money. */
 async function claimAttempt(attemptId, razorpayPaymentId) {
   return PaymentAttemptModel.findOneAndUpdate(
-    { id: attemptId, status: AttemptStatus.CREATED },
+    claimableAttemptFilter(attemptId),
     {
       $set: {
         status: AttemptStatus.CONSUMED,
@@ -240,13 +246,15 @@ async function claimAttempt(attemptId, razorpayPaymentId) {
   );
 }
 
-async function readConsumedOrder(attempt, tries = 6) {
+async function readConsumedOrder(attempt, tries = 20) {
   for (let i = 0; i < tries; i += 1) {
     const fresh = await PaymentAttemptModel.findOne({ id: attempt.id });
     if (fresh?.resultingOrderId) {
       const order = await OrderModel.findOne({ id: fresh.resultingOrderId });
       if (order) return order;
     }
+    // The claim winner failed confirmation; stop waiting for an order.
+    if (fresh?.status === AttemptStatus.FAILED) return null;
     await new Promise((r) => setTimeout(r, 250));
   }
   return null;
@@ -276,6 +284,15 @@ async function confirmAttemptOrder(attempt, { razorpayPaymentId, razorpaySignatu
       safeEvent(Evts.PAYMENT_DUPLICATE_IGNORED, { attemptId: attempt.id });
       return { order, deduplicated: true };
     }
+    const fresh = await PaymentAttemptModel.findOne({ id: attempt.id });
+    if (fresh?.refundInitiated) {
+      throw new HttpError(
+        409,
+        "PAYMENT_REFUNDED",
+        "This payment was captured but the order could not be placed, so a refund was initiated. " +
+          "Contact support with your payment reference if you do not receive it.",
+      );
+    }
     throw Errors.conflict("Payment is already being processed. Retry shortly.");
   }
 
@@ -286,6 +303,9 @@ async function confirmAttemptOrder(attempt, { razorpayPaymentId, razorpaySignatu
       const legacy = await OrderModel.findOne({ id: claimed.legacyOrderId });
       if (!legacy) throw Errors.notFound("Linked order no longer exists.");
       if (legacy.payment.status === PaymentStatus.PAID) {
+        // Record the link so concurrent losers can resolve the winner.
+        claimed.resultingOrderId = legacy.id;
+        await claimed.save().catch(() => {});
         return { order: legacy, deduplicated: true };
       }
       await reserveStock(snap.products);
@@ -336,6 +356,9 @@ async function confirmAttemptOrder(attempt, { razorpayPaymentId, razorpaySignatu
     // a gateway refund so the customer is not charged for nothing.
     claimed.status = AttemptStatus.FAILED;
     claimed.failureReason = err?.message ?? "order confirmation failed";
+    /* Block any later re-claim BEFORE refunding: a verified capture must
+     * never place an order for money that is being returned. */
+    claimed.refundInitiated = true;
     await claimed.save().catch(() => {});
     let refund = null;
     try {
@@ -490,7 +513,12 @@ router.post(
       const attempt = await PaymentAttemptModel.findOne({
         razorpayOrderId: gatewayOrderId,
       });
-      if (attempt && attempt.status === AttemptStatus.CREATED && paymentEntity.id) {
+      if (
+        attempt &&
+        CLAIMABLE_ATTEMPT_STATUSES.includes(attempt.status) &&
+        !attempt.refundInitiated &&
+        paymentEntity.id
+      ) {
         try {
           await confirmAttemptOrder(attempt, {
             razorpayPaymentId: paymentEntity.id,

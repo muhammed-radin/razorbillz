@@ -20,6 +20,27 @@ export const AttemptStatus = Object.freeze({
   EXPIRED: "expired",
 });
 
+/* Client-reported cancel/failure is NOT authoritative: Razorpay keeps the
+ * same gateway order payable while its modal stays open, so a payment may
+ * still be captured after we recorded a failure. A verified capture must
+ * therefore be able to re-claim such an attempt. Attempts that failed
+ * server-side and were refunded are excluded (see refundInitiated). */
+export const CLAIMABLE_ATTEMPT_STATUSES = Object.freeze([
+  AttemptStatus.CREATED,
+  AttemptStatus.FAILED,
+]);
+
+/* Single source of truth for the atomic claim query. Failures caused by a
+ * client "cancel"/"failed" report remain claimable; attempts that already
+ * refunded a captured payment never are. */
+export function claimableAttemptFilter(id) {
+  return {
+    id,
+    status: { $in: CLAIMABLE_ATTEMPT_STATUSES },
+    refundInitiated: { $ne: true },
+  };
+}
+
 const AttemptItemSchema = new Schema(
   {
     productId: { type: String, required: true, trim: true },
@@ -56,6 +77,11 @@ export const PaymentAttemptSchema = new Schema(
       index: true,
     },
     failureReason: { type: String, default: null, trim: true },
+    /* Set when a captured payment could not be turned into an order and
+     * the gateway refund was initiated. Such an attempt must never be
+     * claimed again, otherwise a retry could create an order for money
+     * that was already returned to the customer. */
+    refundInitiated: { type: Boolean, default: false },
     expiresAt: {
       type: Date,
       default: () => new Date(Date.now() + 30 * 60 * 1000),
